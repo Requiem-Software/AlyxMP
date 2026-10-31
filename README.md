@@ -46,6 +46,28 @@ needs to open TCP port 27420 on their router, or you can all use a VPN like Tail
   **Update automatically** under *update log*.
 - To uninstall, run `AlyxMP-Setup.exe` again and click **Uninstall**. Your saves stay where they are.
 
+## Is it safe?
+
+Some virus scanners and online sandboxes flag Alyx MP. It isn't a virus, but the installer isn't
+signed, and a few things it really does look suspicious to them:
+
+- **The keyboard:** so ESC can open the settings menu, the launcher listens to the keyboard while
+  you're in a level without VR. Keys pressed outside the game go straight through, and nothing you
+  type is saved or sent. See [MenuKeys.cs](src/Launcher/MenuKeys.cs).
+- **Downloads:** the installer can download HLA NoVR from its GitHub page, and the launcher gets
+  updates from this page's releases. It checks each update against GitHub's SHA-256 before running
+  it. See [Updater.cs](src/Launcher/Updater.cs).
+- **Files inside the installer:** the launcher and the mod's files are packed into
+  `AlyxMP-Setup.exe`, which scanners can mistake for a hidden payload.
+
+All the code is here, so you can read it or build it yourself. To check that your installer is the
+real one, compare its hash with the `sha256` next to the file on the
+[releases page](https://github.com/Requiem-Software/AlyxMP/releases):
+
+```powershell
+Get-FileHash AlyxMP-Setup.exe
+```
+
 ## Build it yourself
 
 Install the .NET SDK, run `build.ps1`, and the installer lands in `dist/`.
