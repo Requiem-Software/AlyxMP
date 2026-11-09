@@ -6,29 +6,47 @@
 --
 -- Remote players are drawn as Alyx bone-merged onto an invisible animated "rig": our own model
 -- (models/alyxmp/avatar.vmdl), built with the Workshop Tools from Half-Life: Alyx's own animations - the
--- female citizen's idle and walk, the metrocop's run and crouch walk, and with a gun out the combine
--- soldier's whole set - and driven by its animation graph (see the remote players section). Weapons are
--- the same models NoVR shows in first person, in her right hand the way Alyx holds them in VR.
+-- female citizen's idle and walk, the metrocop's run and crouch walk, with the SMG out the combine soldier's
+-- whole set, and our own animations of her arms with a pistol or the shotgun (tools/anim) - and driven by its
+-- animation graph (see the remote players section). The guns: see WEAPONS.
 -- HL:Alyx doesn't render point_worldtext: name tags are world panels in VR and the debug overlay on a
 -- screen, and the chat feed,
 -- loading-zone banner and interact hint use game_text (the game's own HUD message font).
 
 AMP = AMP or {}
 local A = AMP
-A.VERSION = "0.6.1"
+A.VERSION = "0.6.2"
 A.PROTO = 4
 
 local MODEL_ALYX = "models/characters/alyx/alyx.vmdl"
 local RIG_MODEL = "models/alyxmp/avatar.vmdl"
 
--- weapon codes on the wire: 0 none, 1 pistol, 2 shotgun, 3 smg. These are NoVR's own first-person models
--- (spawned as prop_dynamic_override: as plain props the game removes them), parented to the rig's gun_R
--- attachment, which puts the grip in her hand exactly where their built-in VR hand holds it.
+-- weapon codes on the wire: 0 none, 1 pistol, 2 shotgun, 3 smg.
+-- The pistol and the shotgun are NoVR's own models in her right hand (the rig's gun_H attachment: the grip where
+-- the combine soldier's hand holds his gun, measured in the game), held in one hand with our own animations of her
+-- arms (tools/anim): drawn from her right hip, raised when she shoots, reloaded with a magazine from her left hip,
+-- put back. The SMG is the Combine SMG's world model on the weapon bone (gun_W), in both hands the way the soldiers
+-- hold theirs (their animations). Every gun is a prop_dynamic_override (as a plain prop the game removes it).
 local WEAPONS = {
-    [1] = { model = "models/weapons/vr_alyxgun/vr_alyxgun.vmdl", fx = "particles/weapon_fx/muzzleflash_pistol.vpcf", snd = "AlyxPistol.Fire" },
-    [2] = { model = "models/weapons/vr_shotgun/vr_flip_shotgun_body.vmdl", fx = "particles/weapon_fx/muzzleflash_heavy_shotgun.vpcf", snd = "CombineShotgun.Fire" },
-    [3] = { model = "models/weapons/vr_ipistol/vr_ipistol.vmdl", fx = "particles/weapon_fx/muzzleflash_player_rapidfire.vpcf", snd = "CombineSMG.Fire" },
+    [1] = { model = "models/weapons/vr_alyxgun/vr_alyxgun.vmdl", att = "gun_H", onehand = true,
+            fx = "particles/weapon_fx/muzzleflash_pistol.vpcf", snd = "AlyxPistol.Fire" },
+    [2] = { model = "models/weapons/vr_shotgun/vr_flip_shotgun_body.vmdl", att = "gun_H", onehand = true,
+            -- (the shotgun is three models in one space: the body, its magazine tube and its slide)
+            parts = { "models/weapons/vr_shotgun/vr_flip_shotgun_magazine_tube.vmdl",
+                      "models/weapons/vr_shotgun/vr_flip_shotgun_slider.vmdl" },
+            -- (its own "muzzle" sits on a bone the body alone doesn't pose: the end of its barrel, in its frame)
+            muzzle = Vector(8.6, 0, -0.3),
+            fx = "particles/weapon_fx/muzzleflash_heavy_shotgun.vpcf", snd = "CombineShotgun.Fire" },
+    [3] = { model = "models/weapons/w_ipistol/ipistol_wm.vmdl", att = "gun_W",
+            fx = "particles/weapon_fx/muzzleflash_player_rapidfire.vpcf", snd = "CombineSMG.Fire" },
 }
+-- what her arm does with a one-handed gun (the graph's p_gun), and how long each of those clips takes
+local G = { OFF = 0, DRAW = 1, LOW = 2, RAISE = 3, AIM = 4, LOWER = 5, RELOAD = 6, HOLSTER = 7,
+    GRAB = 0.22,            -- into a draw: her hand closes on the gun at her hip
+    STOW = 0.535,           -- into putting it away: the gun is back at her hip
+    BLEND = 0.12,           -- the gun arm takes over from her own arm (and gives it back) this fast
+}
+G.LEN = { [G.DRAW] = 0.70, [G.RAISE] = 0.20, [G.LOWER] = 0.36, [G.RELOAD] = 1.50, [G.HOLSTER] = 0.78 }
 
 local INTERP_MIN = 0.1      -- remote players are rendered this far behind their newest snapshot,
 local INTERP_MAX = 0.35     -- more when their packets arrive unevenly
@@ -39,7 +57,7 @@ local TELEPORT_DIST = 260   -- bigger jumps than this between snapshots aren't i
 local SEND_INTERVAL = 0.05  -- 20 Hz state updates
 local HEARTBEAT = 0.5       -- resend state at least this often while standing still
 local AIM_HOLD = 1.2        -- keep the gun raised this long after a shot
-local ARM_TIME = 0.35       -- taking a gun out / putting it away (the gun shows from halfway)
+local ARM_TIME = 0.35       -- taking the SMG out / putting it away
 local RELOAD_TIME = 2.4
 -- The ground velocity (forward, left; units/s) of each gait's clips, going round from forward. The graph
 -- (tools/avatar/avatar_graph.py) blends each gait's directions at these speeds; playback is then scaled to
@@ -182,6 +200,8 @@ local function destroyPuppetEnts(pp)
     killEnt(pp.target)
     pp.target = nil
     killEnt(pp.weaponEnt)
+    for _, part in ipairs(pp.weaponParts or {}) do killEnt(part) end
+    pp.weaponParts = nil
     killEnt(pp.alyx)
     killEnt(pp.alyxB)
     if type(pp.rig) == "table" then killEnt(pp.rig) end
@@ -476,6 +496,7 @@ local function buildPuppet(pp, pos)
     pp.alyx = spawnProp(MODEL_ALYX, pos, nil)
     pp.alyx:FollowEntity(pp.rig, true)
     pp.gp, pp.heldCode, pp.armed, pp.aim, pp.crouchW, pp.reloadW, pp.gait, pp.dir = {}, 0, 0, 0, 0, 0, 0, { 1, 0 }
+    pp.gst, pp.gt0, pp.oneCode, pp.gunSent = G.OFF, Time(), 0, nil
 end
 
 local function puppetValid(pp)
@@ -522,49 +543,139 @@ local function approach(v, target, step)
     return math.max(v - step, target)
 end
 
-local function spawnWeapon(pp, code)
+local GUNS = {}
+
+function GUNS.smooth(u)
+    u = math.min(math.max(u, 0), 1)
+    return u * u * (3 - 2 * u)
+end
+
+function GUNS.spawn(pp, code)
+    local w = WEAPONS[code]
     local e = SpawnEntityFromTableSynchronous("prop_dynamic_override", {
-        targetname = PROP_NAME, model = WEAPONS[code].model, origin = vecStr(pp.rig:GetOrigin()), solid = 0,
+        targetname = PROP_NAME, model = w.model, origin = vecStr(pp.rig:GetOrigin()), solid = 0,
     })
     if e then
-        e:SetParent(pp.rig, "gun_R")
+        e:SetParent(pp.rig, w.att)
         e:SetLocalOrigin(Vector(0, 0, 0))
         e:SetLocalAngles(0, 0, 0)
+        pp.weaponParts = {}
+        for _, m in ipairs(w.parts or {}) do
+            local part = SpawnEntityFromTableSynchronous("prop_dynamic_override", {
+                targetname = PROP_NAME, model = m, origin = vecStr(pp.rig:GetOrigin()), solid = 0,
+            })
+            if part then
+                part:SetParent(e, "")
+                part:SetLocalOrigin(Vector(0, 0, 0))
+                part:SetLocalAngles(0, 0, 0)
+                table.insert(pp.weaponParts, part)
+            end
+        end
     end
     return e
 end
 
--- A gun out: the graph goes over to the combine soldier's animations (both hands on the gun); the gun
--- shows from halfway, once her hands are on it. Switching guns swaps the model in her hands.
-local function updateWeapon(pp, now, dt, want, reloading)
-    if not WEAPONS[want] then want = 0 end
-    if want ~= 0 then pp.heldCode = want end
-    pp.armed = approach(pp.armed, want ~= 0 and 1 or 0, dt / ARM_TIME)
-    setParam(pp, "p_armed", pp.armed)
-    local show = pp.armed >= 0.5 and pp.heldCode ~= 0
+-- the gun in her hand: `code`, or none (0)
+function GUNS.hold(pp, code)
     local ent = pp.weaponEnt
-    if ent and (not IsValidEntity(ent) or not show or pp.weaponCode ~= pp.heldCode) then
+    if ent and (not IsValidEntity(ent) or pp.weaponCode ~= code) then
         killEnt(ent)
-        pp.weaponEnt = nil
+        for _, part in ipairs(pp.weaponParts or {}) do killEnt(part) end
+        pp.weaponEnt, pp.weaponCode, pp.weaponParts = nil, nil, nil
     end
-    if show and not pp.weaponEnt then
-        pp.weaponEnt, pp.weaponCode = spawnWeapon(pp, pp.heldCode), pp.heldCode
+    if code ~= 0 and not pp.weaponEnt then
+        pp.weaponEnt, pp.weaponCode = GUNS.spawn(pp, code), code
     end
+end
+
+function GUNS.set(pp, st, now)
+    pp.gst, pp.gt0 = st, now
+    if pp.gunSent ~= st then
+        pp.gunSent = st
+        pp.rig:SetGraphParameterInt("p_gun", st)
+    end
+end
+
+-- A one-handed gun (pistol, shotgun): her own body, with our clips of her gun arm on top, one after the other
+-- (each starts where the one before ends). Returns the gun in her hand.
+function GUNS.oneHand(pp, now, want, reloading)
+    local st, el = pp.gst, now - pp.gt0
+    local one = WEAPONS[want] and WEAPONS[want].onehand
+    local keep = one and want == pp.oneCode
+    local aimed = now - pp.lastShot < AIM_HOLD
+    if reloading and not pp.reloadPrev then pp.reloadPending = true end
+    if st == G.OFF then
+        pp.reloadPending = false
+        if one and pp.armed == 0 then
+            pp.oneCode = want
+            GUNS.set(pp, G.DRAW, now)
+        end
+    elseif st == G.DRAW then
+        if el >= G.LEN[G.DRAW] then GUNS.set(pp, G.LOW, now) end
+    elseif st == G.LOW then
+        if not keep then GUNS.set(pp, G.HOLSTER, now)
+        elseif pp.reloadPending then
+            pp.reloadPending = false
+            GUNS.set(pp, G.RELOAD, now)
+        elseif aimed then GUNS.set(pp, G.RAISE, now) end
+    elseif st == G.RAISE then
+        if el >= G.LEN[G.RAISE] then GUNS.set(pp, G.AIM, now) end
+    elseif st == G.AIM then
+        if not keep or pp.reloadPending or not aimed then GUNS.set(pp, G.LOWER, now) end
+    elseif st == G.LOWER or st == G.RELOAD then
+        if el >= G.LEN[st] then GUNS.set(pp, G.LOW, now) end
+    elseif st == G.HOLSTER then
+        if el >= G.LEN[G.HOLSTER] then
+            GUNS.set(pp, G.OFF, now)
+            pp.oneCode = 0
+        end
+    end
+    st, el = pp.gst, now - pp.gt0
+    -- her gun arm over her own: in as a draw starts, out as putting it away ends; her left arm around a reload
+    local w = 0
+    if st == G.DRAW then w = GUNS.smooth(el / G.BLEND)
+    elseif st == G.HOLSTER then w = GUNS.smooth((G.LEN[G.HOLSTER] - el) / G.BLEND)
+    elseif st ~= G.OFF then w = 1 end
+    setParam(pp, "p_onehand", w)
+    setParam(pp, "p_reload_l", st == G.RELOAD and GUNS.smooth(math.min(el, G.LEN[G.RELOAD] - el) / G.BLEND) or 0)
+    local inHand = (st == G.DRAW and el >= G.GRAB) or (st == G.HOLSTER and el < G.STOW)
+        or (st ~= G.OFF and st ~= G.DRAW and st ~= G.HOLSTER)
+    return inHand and pp.oneCode or 0
+end
+
+-- The SMG: the graph goes over to the combine soldier's animations (both hands on the gun); the gun shows
+-- once that's all the way in (her own animations leave the weapon bone well away from her hand).
+-- Returns the gun in her hand.
+function GUNS.twoHand(pp, now, dt, want, reloading)
+    local smg = WEAPONS[want] and not WEAPONS[want].onehand and pp.gst == G.OFF
+    if smg then pp.heldCode = want end
+    pp.armed = approach(pp.armed, smg and 1 or 0, dt / ARM_TIME)
+    setParam(pp, "p_armed", pp.armed)
     if pp.armed == 0 then pp.heldCode = 0 end
+    local show = pp.armed >= 0.97 and pp.heldCode ~= 0
     -- raised for a while after each shot, otherwise held low
     local aimed = show and now - pp.lastShot < AIM_HOLD
     pp.aim = approach(pp.aim, aimed and 1 or 0, dt / (aimed and 0.15 or 0.4))
     setParam(pp, "p_aim", pp.aim)
     -- reloading: the soldier's reload on her upper body
-    if reloading and not pp.reloading and show then
+    if reloading and not pp.reloadPrev and show then
         trigger(pp, "p_reload")
         pp.reloadAt = now
     end
-    pp.reloading = reloading
     local r = now - (pp.reloadAt or -100)
     local on = show and r < RELOAD_TIME
     pp.reloadW = approach(pp.reloadW, on and 1 or 0, dt / (on and 0.15 or 0.3))
     setParam(pp, "p_reload_w", pp.reloadW)
+    return show and pp.heldCode or 0
+end
+
+-- Switching guns puts the one in her hand away first (the SMG and the others never overlap).
+local function updateWeapon(pp, now, dt, want, reloading)
+    if not WEAPONS[want] then want = 0 end
+    local two = GUNS.twoHand(pp, now, dt, want, reloading)
+    local one = GUNS.oneHand(pp, now, want, reloading)
+    pp.reloadPrev = reloading
+    GUNS.hold(pp, one ~= 0 and one or two)
 end
 
 -- Re-setting a bone-merge parent's transform every tick, even to the same values, stops the game
@@ -645,8 +756,16 @@ local function fireEffects(pp, code)
         StartSoundEvent(w.snd, pp.rig)
         return
     end
-    local fx = ParticleManager:CreateParticle(w.fx, PATTACH_POINT_FOLLOW, ent)
-    ParticleManager:SetParticleControlEnt(fx, 0, ent, PATTACH_POINT_FOLLOW, "muzzle", Vector(0, 0, 0), true)
+    local fx
+    if w.muzzle then
+        local f, r, u = ent:GetForwardVector(), ent:GetRightVector(), ent:GetUpVector()
+        fx = ParticleManager:CreateParticle(w.fx, PATTACH_CUSTOMORIGIN, ent)
+        ParticleManager:SetParticleControl(fx, 0, ent:GetAbsOrigin() + f * w.muzzle.x - r * w.muzzle.y + u * w.muzzle.z)
+        ParticleManager:SetParticleControlForward(fx, 0, f)
+    else
+        fx = ParticleManager:CreateParticle(w.fx, PATTACH_POINT_FOLLOW, ent)
+        ParticleManager:SetParticleControlEnt(fx, 0, ent, PATTACH_POINT_FOLLOW, "muzzle", Vector(0, 0, 0), true)
+    end
     ParticleManager:ReleaseParticleIndex(fx)
     StartSoundEvent(w.snd, ent)
 end

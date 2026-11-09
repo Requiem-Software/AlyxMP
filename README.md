@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/showcase.gif" alt="Two players walking through City 17 together in Half-Life: Alyx" width="100%">
+  <img src="docs/trailer.webp" alt="Alyx Multiplayer trailer: two players together in Half-Life: Alyx" width="100%">
 </p>
 
 # Alyx Multiplayer
